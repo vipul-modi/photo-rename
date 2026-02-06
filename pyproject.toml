@@ -1,0 +1,8 @@
+[project]
+name = "photo-rename"
+version = "0.1.0"
+description = "Rename photos by date taken and detect duplicates within folders"
+requires-python = ">=3.10"
+
+[project.scripts]
+photo-rename = "photo_rename:main"
