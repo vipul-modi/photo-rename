@@ -16,6 +16,30 @@ import exifread
 from PIL import Image
 from tqdm import tqdm
 
+
+class IntRateTqdm(tqdm):
+    """tqdm subclass that displays rate as integer with img/s unit and aligned output."""
+    
+    @staticmethod
+    def format_meter(n, total, elapsed, ncols=None, prefix='', ascii=False,
+                     unit='it', unit_scale=False, rate=None, bar_format=None,
+                     postfix=None, unit_divisor=1000, initial=0, colour=None,
+                     **extra_kwargs):
+        if rate is None and elapsed:
+            rate = (n - initial) / elapsed
+        rate_str = f"{int(rate):>6}" if rate else "     ?"
+        
+        n_str = f"{n:>6}"
+        total_str = f"{total:>6}"
+        
+        custom_format = '{l_bar}{bar}| ' + n_str + '/' + total_str + ' [{elapsed}<{remaining}, ' + rate_str + ' img/s]'
+        
+        return tqdm.format_meter(n, total, elapsed, ncols=ncols, prefix=prefix,
+                                  ascii=ascii, unit=unit, unit_scale=unit_scale,
+                                  rate=rate, bar_format=custom_format, postfix=postfix,
+                                  unit_divisor=unit_divisor, initial=initial,
+                                  colour=colour, **extra_kwargs)
+
 # Suppress library warnings
 logging.getLogger('PIL').setLevel(logging.ERROR)
 logging.getLogger('exifread').setLevel(logging.ERROR)
@@ -132,7 +156,7 @@ def detect_duplicates(folder: Path) -> list[tuple[Path, Path]]:
     return duplicates
 
 
-def rename_photos_in_folder(folder: Path, dry_run: bool = False) -> tuple[int, int]:
+def rename_photos_in_folder(folder: Path, dry_run: bool = False, pbar=None) -> tuple[int, int]:
     """
     Rename photos in folder to IMG_yyyy-mm-dd_nnnn format.
     Returns (renamed_count, no_exif_count).
@@ -149,6 +173,8 @@ def rename_photos_in_folder(folder: Path, dry_run: bool = False) -> tuple[int, i
             photo_times.append((p, exif_dt, True))
         else:
             photo_times.append((p, datetime.fromtimestamp(p.stat().st_mtime), False))
+        if pbar:
+            pbar.update(1)
     
     # Sort by datetime (earliest first)
     photo_times.sort(key=lambda x: x[1])
@@ -167,7 +193,7 @@ def rename_photos_in_folder(folder: Path, dry_run: bool = False) -> tuple[int, i
         counter = date_counters.get(date_str, 0) + 1
         date_counters[date_str] = counter
         
-        ext = photo_path.suffix.lower()
+        ext = photo_path.suffix
         new_name = f"IMG_{date_str}_{counter:04d}{ext}"
         new_path = folder / new_name
         
@@ -193,7 +219,8 @@ def process_folder(
     folder: Path,
     duplicates_dir: Path,
     dry_run: bool,
-    dup_counter_start: int
+    dup_counter_start: int,
+    pbar=None
 ) -> tuple[int, int, int, int]:
     """
     Process a single leaf folder: detect duplicates and rename.
@@ -205,7 +232,7 @@ def process_folder(
     
     # Move duplicates before renaming
     for dup_file, kept_file in dups:
-        dup_name = f"duplicate_{dup_counter:04d}{dup_file.suffix.lower()}"
+        dup_name = f"duplicate_{dup_counter:04d}{dup_file.suffix}"
         dup_source = duplicates_dir / 'source' / dup_name
         dup_kept = duplicates_dir / 'kept' / dup_name
         
@@ -222,24 +249,43 @@ def process_folder(
         dup_counter += 1
     
     # Rename remaining photos
-    renamed, no_exif = rename_photos_in_folder(folder, dry_run)
+    renamed, no_exif = rename_photos_in_folder(folder, dry_run, pbar)
     
     return renamed, no_exif, len(dups), dup_counter
 
 
 @click.command()
 @click.option('--target', '-t', required=True, type=click.Path(exists=True, file_okay=False),
-              help='Target directory containing photos to rename')
+              help='Directory containing photos to rename.')
 @click.option('--duplicates', '-d', required=True, type=click.Path(file_okay=False),
-              help='Directory for duplicate photos')
-@click.option('--dry-run', is_flag=True, help='Preview changes without modifying files')
+              help='Directory where duplicate photos will be moved.')
+@click.option('--dry-run', is_flag=True, help='Preview changes without modifying any files.')
 @click.option('--log', '-l', 'log_file', type=click.Path(dir_okay=False), default='photo_rename.log',
-              help='Log file path (default: photo_rename.log)')
+              help='Log file path.')
 def main(target: str, duplicates: str, dry_run: bool, log_file: str):
-    """Rename photos by date taken and detect duplicates within folders.
-    
-    Photos are renamed to IMG_yyyy-mm-dd_nnnn format, sorted by time taken.
-    Duplicates within each folder are moved to a separate directory for review.
+    """
+    Rename photos by date taken and detect duplicates within folders.
+
+    \b
+    NAMING FORMAT:
+      Photos are renamed to IMG_yyyy-mm-dd_nnnn.ext
+      - yyyy-mm-dd : Date from EXIF or file modification time
+      - nnnn       : Counter for same-day photos (0001 = earliest)
+      - ext        : Original extension, lowercased
+
+    \b
+    DUPLICATE HANDLING:
+      Duplicates detected by content hash within each folder.
+      Moved to <duplicates>/source/ with kept copy in <duplicates>/kept/
+
+    \b
+    SUPPORTED FORMATS:
+      .jpg .jpeg .png .heic .heif .tiff .tif .bmp .gif .webp
+
+    \b
+    EXAMPLES:
+      python photo_rename.py -t ./Photos -d ./Duplicates
+      python photo_rename.py -t C:\\Photos -d C:\\Dups --dry-run
     """
     target_path = Path(target).resolve()
     duplicates_path = Path(duplicates).resolve()
@@ -257,17 +303,31 @@ def main(target: str, duplicates: str, dry_run: bool, log_file: str):
     logger.info(f"Mode: {mode}")
     logger.info("-" * 60)
     
-    click.echo(f"Photo Rename - Mode: {mode}")
+    click.secho("Photo Rename", fg='cyan', bold=True, nl=False)
+    click.echo(" - Mode: ", nl=False)
+    click.secho(mode, fg='yellow' if dry_run else 'green', bold=True)
     click.echo(f"Log file: {log_path}")
     
     # Find leaf directories
-    click.echo("Scanning for photo folders...")
+    click.secho("Scanning for photo folders...", fg='blue')
     leaf_dirs = find_leaf_directories(target_path)
-    click.echo(f"Found {len(leaf_dirs)} folder(s) with photos")
-    logger.info(f"Found {len(leaf_dirs)} leaf directories with photos")
     
-    if not leaf_dirs:
-        click.echo("No photos found.")
+    # Count total photos across all folders
+    all_photos: list[tuple[Path, Path]] = []  # (folder, photo)
+    for folder in leaf_dirs:
+        for f in folder.iterdir():
+            if f.is_file() and f.suffix.lower() in SUPPORTED_EXTENSIONS:
+                all_photos.append((folder, f))
+    
+    click.echo("Found ", nl=False)
+    click.secho(str(len(all_photos)), fg='cyan', bold=True, nl=False)
+    click.echo(" photo(s) in ", nl=False)
+    click.secho(str(len(leaf_dirs)), fg='cyan', bold=True, nl=False)
+    click.echo(" folder(s)")
+    logger.info(f"Found {len(all_photos)} photos in {len(leaf_dirs)} leaf directories")
+    
+    if not all_photos:
+        click.secho("No photos found.", fg='yellow')
         return
     
     # Create duplicates directories
@@ -275,24 +335,33 @@ def main(target: str, duplicates: str, dry_run: bool, log_file: str):
         (duplicates_path / 'source').mkdir(parents=True, exist_ok=True)
         (duplicates_path / 'kept').mkdir(parents=True, exist_ok=True)
     
-    # Process each folder
+    # Process each folder with file-based progress
     total_renamed = 0
     total_no_exif = 0
     total_duplicates = 0
     dup_counter = 1
     
-    for folder in tqdm(leaf_dirs, desc="Processing"):
-        renamed, no_exif, dups, dup_counter = process_folder(folder, duplicates_path, dry_run, dup_counter)
+    pbar = IntRateTqdm(total=len(all_photos), desc="Processing")
+    
+    for folder in leaf_dirs:
+        renamed, no_exif, dups, dup_counter = process_folder(folder, duplicates_path, dry_run, dup_counter, pbar)
         total_renamed += renamed
         total_no_exif += no_exif
         total_duplicates += dups
     
+    pbar.close()
+    
     # Summary
     click.echo()
-    click.echo(f"{'[DRY RUN] ' if dry_run else ''}Done!")
-    click.echo(f"  Files renamed: {total_renamed}")
-    click.echo(f"  Duplicates found: {total_duplicates}")
-    click.echo(f"  Files without EXIF: {total_no_exif}")
+    if dry_run:
+        click.secho("[DRY RUN] ", fg='yellow', bold=True, nl=False)
+    click.secho("Done!", fg='green', bold=True)
+    click.echo("  Files renamed:    ", nl=False)
+    click.secho(str(total_renamed), fg='green' if total_renamed > 0 else 'white', bold=True)
+    click.echo("  Duplicates found: ", nl=False)
+    click.secho(str(total_duplicates), fg='yellow' if total_duplicates > 0 else 'white', bold=True)
+    click.echo("  Files without EXIF: ", nl=False)
+    click.secho(str(total_no_exif), fg='yellow' if total_no_exif > 0 else 'white')
     
     logger.info("-" * 60)
     logger.info("SUMMARY")
