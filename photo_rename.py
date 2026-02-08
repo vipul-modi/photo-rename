@@ -20,11 +20,20 @@ from tqdm import tqdm
 class IntRateTqdm(tqdm):
     """tqdm subclass that displays rate as integer with img/s unit and aligned output."""
     
+    # ANSI color codes
+    CYAN = '\033[96m'
+    GREEN = '\033[92m'
+    YELLOW = '\033[93m'
+    BLUE = '\033[94m'
+    RESET = '\033[0m'
+    BOLD = '\033[1m'
+    
     @staticmethod
     def format_meter(n, total, elapsed, ncols=None, prefix='', ascii=False,
                      unit='it', unit_scale=False, rate=None, bar_format=None,
                      postfix=None, unit_divisor=1000, initial=0, colour=None,
                      **extra_kwargs):
+        C = IntRateTqdm
         if rate is None and elapsed:
             rate = (n - initial) / elapsed
         rate_str = f"{int(rate):>6}" if rate else "     ?"
@@ -32,7 +41,12 @@ class IntRateTqdm(tqdm):
         n_str = f"{n:>6}"
         total_str = f"{total:>6}"
         
-        custom_format = '{l_bar}{bar}| ' + n_str + '/' + total_str + ' [{elapsed}<{remaining}, ' + rate_str + ' img/s]'
+        # Colorful format: cyan desc, green bar, yellow counts, blue time/rate
+        custom_format = (
+            f'{C.CYAN}{{desc}}{C.RESET}: {{percentage:3.0f}}%|{C.GREEN}{{bar}}{C.RESET}| '
+            f'{C.YELLOW}{n_str}{C.RESET}/{C.YELLOW}{total_str}{C.RESET} '
+            f'[{C.BLUE}{{elapsed}}<{{remaining}}{C.RESET}, {C.CYAN}{rate_str} img/s{C.RESET}]'
+        )
         
         return tqdm.format_meter(n, total, elapsed, ncols=ncols, prefix=prefix,
                                   ascii=ascii, unit=unit, unit_scale=unit_scale,
